@@ -83,9 +83,10 @@ void SnapClientComponent::loop() {
       }
       if (this->speaker_ != nullptr) {
         if (dac_data.mute) {
-          this->speaker_->stop();
+          this->speaker_->set_volume(0.0f);
         } else {
           this->speaker_->start();
+          this->speaker_->set_volume(this->volume_);
         }
       }
       this->mute_state_ = dac_data.mute;
