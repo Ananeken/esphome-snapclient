@@ -29,6 +29,14 @@ extern "C" size_t speaker_play_pcm(const uint8_t *data, size_t len) {
   return global_speaker->play(data, len);
 }
 
+extern "C" void speaker_set_audio_info(uint32_t sample_rate, uint8_t bits_per_sample, uint8_t channels) {
+  if (global_speaker == nullptr) {
+    return;
+  }
+  esphome::audio::AudioStreamInfo info(bits_per_sample, channels, sample_rate);
+  global_speaker->set_audio_stream_info(info);
+}
+
 void SnapClientComponent::setup() {
   TaskHandle_t t_http_get_task = NULL;
   ESP_LOGD(TAG, "init player for USB Audio");
