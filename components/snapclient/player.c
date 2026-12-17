@@ -699,6 +699,11 @@ static void player_task(void *pvParameters) {
           initialSync = 1;
 
           audio_set_mute(false);
+          
+          speaker_set_audio_info(scSet.sr, scSet.bits, scSet.ch);
+          audio_set_mute(false);
+          ESP_LOGI(TAG, "USB Audio initial sync complete");
+
           ESP_LOGI(TAG, "USB Audio initial sync complete");
         } else {
           if (chnk != NULL) {
