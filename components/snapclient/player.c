@@ -13,7 +13,7 @@
 #include "esp_wifi.h"
 
 #include "MedianFilter.h"
-#include "TimeFilter.h"
+//#include "TimeFilter.h"
 #include "driver/gptimer.h"
 #include "player.h"
 #include "snapcast.h"
@@ -379,10 +379,11 @@ int32_t reset_latency_buffer(void) {
   return 0;
 }
 
-int32_t latency_buffer_full(bool *is_full) {
+int32_t latency_buffer_full(bool *is_full, TickType_t ticks_to_wait) {
   *is_full = MEDIANFILTER_isFull(&latencyMedianFilter, LATENCY_MEDIAN_FILTER_FULL);
   return 0;
 }
+
 
 int32_t get_diff_to_server(int64_t *tDiff, int64_t now) {
   static int64_t lastDiff = 0;
@@ -575,7 +576,7 @@ int32_t insert_pcm_chunk(pcm_chunk_message_t *pcmChunk) {
   }
 
   bool isFull = false;
-  latency_buffer_full(&isFull);
+  latency_buffer_full(&isFull, 0);
   if (isFull == false) {
     free_pcm_chunk(pcmChunk);
     return -3;
