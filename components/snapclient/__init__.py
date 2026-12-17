@@ -40,31 +40,31 @@ async def to_code(config):
     add_idf_component(
         name="libbuffer",
         ref=SNAPCLIENT_GIT_VERSION,
-        repo="https://github.com",
+        repo="https://github.com/CarlosDerSeher/snapclient.git",
         path="components/libbuffer",
     )
     add_idf_component(
         name="libmedian",
         ref=SNAPCLIENT_GIT_VERSION,
-        repo="https://github.com",
+        repo="https://github.com/CarlosDerSeher/snapclient.git",
         path="components/libmedian",
     )
     add_idf_component(
         name="opus",
         ref=SNAPCLIENT_GIT_VERSION,
-        repo="https://github.com",
+        repo="https://github.com/CarlosDerSeher/snapclient.git",
         path="components/opus",
     )
     add_idf_component(
         name="flac",
         ref=SNAPCLIENT_GIT_VERSION,
-        repo="https://github.com",
+        repo="https://github.com/CarlosDerSeher/snapclient.git",
         path="components/flac",
     )
     add_idf_component(
         name="dsp_processor",
         ref=SNAPCLIENT_GIT_VERSION,
-        repo="https://github.com",
+        repo="https://github.com/CarlosDerSeher/snapclient.git",
         path="components/dsp_processor",
     )
     if CONF_WEBSERVER_PORT in config:
@@ -72,7 +72,7 @@ async def to_code(config):
         add_idf_component(
             name="ui_http_server",
             ref=SNAPCLIENT_GIT_VERSION,
-            repo="https://github.com",
+            repo="https://github.com/CarlosDerSeher/snapclient.git",
             path="components/ui_http_server",
         )
     add_idf_sdkconfig_option("CONFIG_USE_DSP_PROCESSOR", True)
