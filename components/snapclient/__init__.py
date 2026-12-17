@@ -35,6 +35,7 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    add_idf_component(name="espressif/cjson", ref="*")
     add_idf_component(name="espressif/esp-dsp", ref=">1.5.0")
     add_idf_component(name="espressif/mdns", ref=">1.2.3")
     add_idf_component(
