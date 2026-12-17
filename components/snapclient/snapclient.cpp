@@ -42,7 +42,8 @@ void SnapClientComponent::setup() {
   }
 
   init_snapcast(this->audio_q_hdl_, this->name_.c_str(), this->host_.c_str(), this->port_);
-  init_player();  // Убрали передачу i2s_pin_config0
+  init_player(&audio_set_mute, nullptr);
+
 
 #ifdef CONFIG_WEB_PORT
 #ifdef USE_ETHERNET
