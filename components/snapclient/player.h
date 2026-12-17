@@ -43,7 +43,11 @@ typedef struct playerSetting_s {
   int32_t sr;
   uint8_t ch;
   uint8_t bits;
+  codec_type_t codec;
+  int32_t volume;
+  bool muted;
 } playerSetting_t;
+
 
 // Совместимость со старым именем структуры в decoder.cpp
 typedef playerSetting_t snapcastSetting_t;
