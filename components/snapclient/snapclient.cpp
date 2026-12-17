@@ -1,5 +1,4 @@
 #ifdef USE_ESP32
-#ifndef USE_I2S_LEGACY
 
 #include "snapclient.h"
 #include "decoder.h"
@@ -7,7 +6,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-#include "driver/i2s_std.h"
 #if CONFIG_USE_DSP_PROCESSOR
 #include "dsp_processor.h"
 #endif
@@ -21,39 +19,37 @@
 namespace esphome {
 namespace snapclient {
 
+// Глобальная функция-мост для передачи PCM из player.c в ESPHome Speaker
+static speaker::Speaker *global_speaker = nullptr;
+
+extern "C" size_t speaker_play_pcm(const uint8_t *data, size_t len) {
+  if (global_speaker == nullptr) {
+    return 0;
+  }
+  return global_speaker->play(data, len);
+}
+
 void SnapClientComponent::setup() {
   TaskHandle_t t_http_get_task = NULL;
-  if (!this->parent_->try_lock()) {
-    this->mark_failed();
-    return;
-  }
-  ESP_LOGD(TAG, "init player");
-  i2s_std_gpio_config_t i2s_pin_config0 = this->parent_->get_pin_config();
-  i2s_pin_config0.dout = (gpio_num_t) this->dout_pin_;
+  ESP_LOGD(TAG, "init player for USB Audio");
 
+  global_speaker = this->speaker_;
   this->audio_q_hdl_ = xQueueCreate(1, sizeof(audioDACdata_t));
 
-#ifdef USE_AUDIO_DAC
-  if (this->audio_dac_) {
-    this->audio_dac_->set_mute_on();
-  }
-#endif
   if (this->mute_pin_ != nullptr) {
     this->mute_pin_->setup();
     this->mute_pin_->digital_write(false);
   }
 
   init_snapcast(this->audio_q_hdl_, this->name_.c_str(), this->host_.c_str(), this->port_);
-  init_player(i2s_pin_config0, this->parent_->get_port());
+  init_player();  // Убрали передачу i2s_pin_config0
 
-  // http server for control operations and user interface
-  // pass "WIFI_STA_DEF", "WIFI_AP_DEF", "ETH_DEF"
 #ifdef CONFIG_WEB_PORT
 #ifdef USE_ETHERNET
   init_http_server_task("ETH_DEF");
 #endif
 #ifdef USE_WIFI
-  init_http_server_task("WIFI_STA_DEF");  // AP mode not handled
+  init_http_server_task("WIFI_STA_DEF");
 #endif
 #endif
 
@@ -74,27 +70,23 @@ void SnapClientComponent::loop() {
   if (xQueueReceive(this->audio_q_hdl_, &dac_data, 0) == pdTRUE) {
     if (dac_data.mute != dac_data_old.mute) {
       if (this->mute_pin_ != nullptr) {
-        this->mute_pin_->digital_write(!dac_data.mute);  // for most DACs mute = low
+        this->mute_pin_->digital_write(!dac_data.mute);
       }
-#ifdef USE_AUDIO_DAC
-      if (this->audio_dac_) {
+      if (this->speaker_ != nullptr) {
         if (dac_data.mute) {
-          this->audio_dac_->set_mute_on();
+          this->speaker_->stop();
         } else {
-          this->audio_dac_->set_mute_off();
+          this->speaker_->start();
         }
       }
-#endif
       this->mute_state_ = dac_data.mute;
       ESP_LOGD(TAG, "%s", dac_data.mute ? "Mute" : "Unmute");
     }
     if (dac_data.volume != dac_data_old.volume) {
-      this->volume_ = (float) dac_data.volume / 100;
-#ifdef USE_AUDIO_DAC
-      if (this->audio_dac_ != nullptr) {
-        this->audio_dac_->set_volume(this->volume_);
+      this->volume_ = (float) dac_data.volume / 100.0f;
+      if (this->speaker_ != nullptr) {
+        this->speaker_->set_volume(this->volume_);
       }
-#endif
     }
     dac_data_old = dac_data;
   }
@@ -104,4 +96,4 @@ void SnapClientComponent::loop() {
 }  // namespace esphome
 
 #endif
-#endif
+
