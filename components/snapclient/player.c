@@ -786,48 +786,44 @@ static void player_task(void *pvParameters) {
         }
 
         if (server_now(&serverNow, &diff2Server) >= 0) {
-          int64_t target_play_local_us = chunkStart - diff2Server + buf_us - outputBufferDacTime_us - clientDacLatency_us;
+          // Учитываем реальную задержку буфера USB Audio + Resampler (~40-50 мс)
+          int64_t usbBufferLatency_us = 45000LL;
+          int64_t target_play_local_us = chunkStart - diff2Server + buf_us - usbBufferLatency_us - clientDacLatency_us;
           int64_t actual_play_local_us = playback_start_time_us + (int64_t)((samples_written * 1000000LL) / (int64_t)scSet.sr);
           age = actual_play_local_us - target_play_local_us;
 
           int64_t shortMedian = MEDIANFILTER_Insert(&shortMedianFilter, age);
           int64_t miniMedian = MEDIANFILTER_Insert(&miniMedianFilter, age);
-          int msgWaiting = uxQueueMessagesWaiting(pcmChkQHdl);
 
-          if ((msgWaiting == 0) ||
-              (MEDIANFILTER_isFull(&shortMedianFilter, 0) &&
-               ((shortMedian > 5000) || (shortMedian < -5000)))) {
+          // Убираем проверку msgWaiting == 0 (буфер ресемплера сам сглаживает опустошение)
+          // и расширяем порог жесткого ресинка до 50 мс (50000 мкс)
+          if (MEDIANFILTER_isFull(&shortMedianFilter, 0) &&
+              ((shortMedian > 50000) || (shortMedian < -50000))) {
             if (chnk != NULL) {
               free_pcm_chunk(chnk);
               chnk = NULL;
             }
             ESP_LOGW(TAG, "USB Audio hard resync: age=%lldus", age);
             my_gptimer_stop(gptimer);
-            audio_set_mute(true);
             initialSync = 0;
             insertedSamplesCounter = 0;
             continue;
           }
 
+          // Плавная подстройка скорости вставкой/удалением 1 сэмпла
           if (MEDIANFILTER_isFull(&shortMedianFilter, 0)) {
-            if ((shortMedian < -SHORT_OFFSET) && (miniMedian < -MINI_OFFSET) && (age < -MINI_OFFSET)) {
+            if ((shortMedian < -500) && (miniMedian < -250) && (age < -250)) {
               dir = -1;
               dir_insert_sample = -1;
               insertedSamplesCounter += INSERT_SAMPLES;
-            } else if ((shortMedian > SHORT_OFFSET) && (miniMedian > MINI_OFFSET) && (age > MINI_OFFSET)) {
+            } else if ((shortMedian > 500) && (miniMedian > 250) && (age > 250)) {
               dir = 1;
               dir_insert_sample = 1;
               insertedSamplesCounter -= INSERT_SAMPLES;
             }
           }
-        } else {
-          if (chnk != NULL) {
-            free_pcm_chunk(chnk);
-            chnk = NULL;
-          }
-          vTaskDelay(pdMS_TO_TICKS(1));
-          continue;
         }
+
       }
     } else {
       break;
