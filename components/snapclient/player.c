@@ -56,7 +56,6 @@ static QueueHandle_t pcmChkQHdl = NULL;
 static TaskHandle_t playerTaskHandle = NULL;
 static QueueHandle_t snapcastSettingQueueHandle = NULL;
 
-// Виртуальный размер буфера для расчетов синхронизации (эквивалент 2x1024 фреймов)
 static const uint32_t VIRTUAL_BUF_CNT = 2;
 static const uint32_t VIRTUAL_BUF_MAX_LEN = 1024;
 
@@ -73,7 +72,6 @@ static SemaphoreHandle_t playerStateMux = NULL;
 static void (*state_cb)(bool) = NULL;
 static void (*audio_set_mute)(bool mute) = NULL;
 
-// Вспомогательная функция блокирующей записи в ESPHome Speaker
 static void write_to_speaker_blocking(const uint8_t *data, size_t len) {
   size_t total_written = 0;
   int retries = 0;
@@ -290,7 +288,6 @@ void stop_player_task() {
     xTaskNotifyGiveIndexed(playerTaskHandle, 1);
   }
 }
-
 #if USE_TIMEFILTER
 int32_t player_latency_insert(int64_t newValue, int64_t max_error, int64_t time_added) {
   TIMEFILTER_Insert(&latencyTimeFilter, newValue, max_error, time_added);
@@ -358,3 +355,493 @@ int32_t get_diff_to_server(int64_t *tDiff, int64_t now) {
   if (latencyBufSemaphoreHandle == NULL) return -2;
 
   if (xSemaphoreTake(latencyBufSemaphoreHandle, 0) == pdFALSE) {
+    *tDiff = round(lastDiff + lastDrift * (now - lastLastUpdate));
+    return -1;
+  }
+  *tDiff = round(latencyToServer + latencyDrift * (now - latencyLastUpdate));
+  lastLastUpdate = latencyLastUpdate;
+  lastDrift = latencyDrift;
+  lastDiff = latencyToServer;
+  xSemaphoreGive(latencyBufSemaphoreHandle);
+  return 0;
+}
+#else
+int32_t reset_latency_buffer(void) {
+  xSemaphoreTake(latencyBufFullSemaphoreHandle, pdMS_TO_TICKS(10));
+  if (MEDIANFILTER_Init(&latencyMedianFilter) < 0) return -2;
+  if (latencyBufSemaphoreHandle == NULL) return -2;
+  if (xSemaphoreTake(latencyBufSemaphoreHandle, portMAX_DELAY) == pdTRUE) {
+    latencyToServer = 0;
+    xSemaphoreGive(latencyBufSemaphoreHandle);
+  } else {
+    return -1;
+  }
+  return 0;
+}
+
+int32_t latency_buffer_full(bool *is_full) {
+  *is_full = MEDIANFILTER_isFull(&latencyMedianFilter, LATENCY_MEDIAN_FILTER_FULL);
+  return 0;
+}
+
+int32_t get_diff_to_server(int64_t *tDiff, int64_t now) {
+  static int64_t lastDiff = 0;
+  if (latencyBufSemaphoreHandle == NULL) return -2;
+  if (xSemaphoreTake(latencyBufSemaphoreHandle, 0) == pdFALSE) {
+    *tDiff = lastDiff;
+    return -1;
+  }
+  *tDiff = latencyToServer;
+  lastDiff = latencyToServer;
+  xSemaphoreGive(latencyBufSemaphoreHandle);
+  return 0;
+}
+#endif
+
+int32_t server_now(int64_t *sNow, int64_t *diff2Server) {
+  int64_t diff, now;
+  if (sNow == NULL) return -2;
+  now = esp_timer_get_time();
+  get_diff_to_server(&diff, now);
+  if (diff == 0) return -1;
+  *sNow = now + diff;
+  if (diff2Server) *diff2Server = diff;
+  return 0;
+}
+
+static bool IRAM_ATTR timer_group0_alarm_cb(
+    gptimer_handle_t timer, const gptimer_alarm_event_data_t *edata,
+    void *user_data) {
+  BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+  uint64_t timer_counter_value = edata->count_value;
+  xTaskNotifyIndexedFromISR(playerTaskHandle, 0, (uint32_t)timer_counter_value,
+                            eSetValueWithOverwrite, &xHigherPriorityTaskWoken);
+  return xHigherPriorityTaskWoken == pdTRUE;
+}
+
+esp_err_t my_gptimer_stop(gptimer_handle_t timer) {
+  if (gpTimerRunning == true) {
+    gpTimerRunning = false;
+    esp_err_t ret = 0;
+    ret |= gptimer_stop(timer);
+    ret |= gptimer_disable(timer);
+    return ret;
+  }
+  return ESP_OK;
+}
+
+esp_err_t my_gptimer_start(gptimer_handle_t timer) {
+  if (gpTimerRunning == false) {
+    gpTimerRunning = true;
+    return gptimer_start(timer);
+  }
+  return ESP_OK;
+}
+
+static void tg0_timer_deinit(void) {
+  if (gptimer) {
+    ESP_ERROR_CHECK(my_gptimer_stop(gptimer));
+    ESP_ERROR_CHECK(gptimer_del_timer(gptimer));
+    gptimer = NULL;
+  }
+}
+
+static void tg0_timer_init(void) {
+  tg0_timer_deinit();
+  gptimer_config_t timer_config = {
+      .clk_src = GPTIMER_CLK_SRC_DEFAULT,
+      .direction = GPTIMER_COUNT_UP,
+      .resolution_hz = 1000000,
+  };
+  ESP_ERROR_CHECK(gptimer_new_timer(&timer_config, &gptimer));
+  gptimer_event_callbacks_t cbs = {.on_alarm = timer_group0_alarm_cb};
+  ESP_ERROR_CHECK(gptimer_register_event_callbacks(gptimer, &cbs, NULL));
+}
+
+static void tg0_timer1_start(uint64_t alarm_value) {
+  if (gptimer) {
+    my_gptimer_stop(gptimer);
+    ESP_ERROR_CHECK(gptimer_enable(gptimer));
+    ESP_ERROR_CHECK(gptimer_set_raw_count(gptimer, 0));
+    gptimer_alarm_config_t alarm_config1 = {
+        .alarm_count = alarm_value,
+        .reload_count = 0,
+        .flags.auto_reload_on_alarm = false,
+    };
+    ESP_ERROR_CHECK(gptimer_set_alarm_action(gptimer, &alarm_config1));
+    ESP_ERROR_CHECK(my_gptimer_start(gptimer));
+  }
+}
+
+int8_t free_pcm_chunk_fragments(pcm_chunk_fragment_t *fragment) {
+  if (fragment == NULL) return -1;
+  if (fragment->nextFragment == NULL) {
+    if (fragment->payload != NULL) {
+      free(fragment->payload);
+      fragment->payload = NULL;
+    }
+    free(fragment);
+  } else {
+    free_pcm_chunk_fragments(fragment->nextFragment);
+  }
+  return 0;
+}
+
+int8_t free_pcm_chunk(pcm_chunk_message_t *pcmChunk) {
+  if (pcmChunk == NULL) return -1;
+  free_pcm_chunk_fragments(pcmChunk->fragment);
+  pcmChunk->fragment = NULL;
+  free(pcmChunk);
+  return 0;
+}
+
+int32_t allocate_pcm_chunk_memory_caps(pcm_chunk_message_t *pcmChunk,
+                                       size_t bytes, uint32_t caps) {
+  size_t largestFreeBlock, freeMem;
+  int ret = -3;
+  pcmChunk->caps = caps;
+
+  if (caps != 0) {
+    freeMem = heap_caps_get_free_size(caps);
+    largestFreeBlock = heap_caps_get_largest_free_block(caps);
+    if ((freeMem >= bytes) && (largestFreeBlock >= bytes)) {
+      pcmChunk->fragment->payload = (char *)heap_caps_malloc(bytes, caps);
+      if (pcmChunk->fragment->payload == NULL) {
+        ret = -2;
+      } else {
+        pcmChunk->totalSize = bytes;
+        pcmChunk->fragment->nextFragment = NULL;
+        pcmChunk->fragment->size = bytes;
+        ret = 0;
+      }
+    }
+  } else {
+    pcmChunk->fragment->payload = (char *)malloc(bytes);
+    if (pcmChunk->fragment->payload == NULL) {
+      ret = -2;
+    } else {
+      pcmChunk->totalSize = bytes;
+      pcmChunk->fragment->nextFragment = NULL;
+      pcmChunk->fragment->size = bytes;
+      ret = 0;
+    }
+  }
+  return ret;
+}
+
+int32_t allocate_pcm_chunk_memory(pcm_chunk_message_t **pcmChunk, size_t bytes) {
+  int ret = -3;
+  *pcmChunk = (pcm_chunk_message_t *)calloc(1, sizeof(pcm_chunk_message_t));
+  if (*pcmChunk == NULL) return -2;
+
+  (*pcmChunk)->fragment = (pcm_chunk_fragment_t *)calloc(1, sizeof(pcm_chunk_fragment_t));
+  if ((*pcmChunk)->fragment == NULL) {
+    free_pcm_chunk(*pcmChunk);
+    return -2;
+  }
+
+#if CONFIG_SPIRAM && CONFIG_SPIRAM_BOOT_INIT
+  ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
+#elif CONFIG_SPIRAM
+  ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, 0);
+#else
+  for (int i = 0; i < 50; i++) {
+    ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, MALLOC_CAP_8BIT);
+    if (ret < 0) vTaskDelay(pdMS_TO_TICKS(1));
+    else break;
+  }
+#endif
+
+  if (ret < 0) {
+    (*pcmChunk)->fragment->payload = NULL;
+    (*pcmChunk)->totalSize = bytes;
+    (*pcmChunk)->fragment->nextFragment = NULL;
+    (*pcmChunk)->fragment->size = bytes;
+    ret = 0;
+  }
+  return ret;
+}
+
+int32_t insert_pcm_chunk(pcm_chunk_message_t *pcmChunk) {
+  if (pcmChunk == NULL) return -1;
+  if (playerPaused) {
+    free_pcm_chunk(pcmChunk);
+    return 0;
+  }
+  if (pcmChkQHdl == NULL) {
+    free_pcm_chunk(pcmChunk);
+    start_player();
+    return -2;
+  }
+
+  bool isFull = false;
+  latency_buffer_full(&isFull);
+  if (isFull == false) {
+    free_pcm_chunk(pcmChunk);
+    return -3;
+  }
+
+  if (xQueueSend(pcmChkQHdl, &pcmChunk, pdMS_TO_TICKS(1)) != pdTRUE) {
+    free_pcm_chunk(pcmChunk);
+  }
+  return 0;
+}
+
+int32_t pcm_chunk_queue_msg_waiting(void) {
+  return pcmChkQHdl ? uxQueueMessagesWaiting(pcmChkQHdl) : 0;
+}
+static void player_task(void *pvParameters) {
+  pcm_chunk_message_t *chnk = NULL;
+  int64_t age, serverNow = 0;
+  BaseType_t ret;
+  int64_t chunkDuration_us = 24000;
+  char *p_payload = NULL;
+  size_t size = 0;
+  uint32_t notifiedValue;
+  playerSetting_t scSet;
+  int initialSync = 0;
+  int dir = 0;
+  int32_t dir_insert_sample = 0;
+  int64_t insertedSamplesCounter = 0;
+  int64_t buf_us = 0;
+  pcm_chunk_fragment_t *fragment = NULL;
+  int64_t clientDacLatency_us = 0;
+  int64_t diff2Server = 0;
+  int64_t outputBufferDacTime_us = 0;
+  static uint32_t queueCreatedWithChkInFrames = UINT32_MAX;
+  int64_t playback_start_time_us = 0;
+  uint64_t samples_written = 0;
+
+  memcpy(&scSet, (playerSetting_t *)pvParameters, sizeof(playerSetting_t));
+  queueCreatedWithChkInFrames = scSet.chkInFrames;
+
+  audio_set_mute(true);
+  buf_us = (int64_t)(scSet.buf_ms) * 1000LL;
+  clientDacLatency_us = (int64_t)scSet.cDacLat_ms * 1000LL;
+  audio_set_mute(false);
+
+  xSemaphoreTake(latencyBufFullSemaphoreHandle, portMAX_DELAY);
+  xSemaphoreGive(latencyBufFullSemaphoreHandle);
+  while (1) {
+    int64_t tDiff;
+    if (get_diff_to_server(&tDiff, esp_timer_get_time()) == 0) break;
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+
+  while (1) {
+    playerSetting_t __scSet;
+    if (xQueueReceive(snapcastSettingQueueHandle, &__scSet, 0) == pdTRUE) {
+      if ((__scSet.buf_ms > 0) && (__scSet.chkInFrames > 0) && (__scSet.sr > 0)) {
+        buf_us = (int64_t)(__scSet.buf_ms) * 1000LL;
+        clientDacLatency_us = (int64_t)__scSet.cDacLat_ms * 1000LL;
+
+        if ((scSet.sr != __scSet.sr) || (scSet.bits != __scSet.bits) || (scSet.ch != __scSet.ch)) {
+          ESP_LOGI(TAG, "Audio format updated: sr=%ld, ch=%d, bits=%d", __scSet.sr, __scSet.ch, __scSet.bits);
+          initialSync = 0;
+        }
+
+        if ((scSet.buf_ms != __scSet.buf_ms) || (queueCreatedWithChkInFrames > __scSet.chkInFrames)) {
+          destroy_pcm_queue(&pcmChkQHdl);
+        }
+
+        if (pcmChkQHdl == NULL) {
+          int entries = ceil(((float)__scSet.sr / (float)__scSet.chkInFrames) * ((float)__scSet.buf_ms / 1000));
+          if (entries < 10) entries = 10;
+          pcmChkQHdl = xQueueCreate(entries, sizeof(pcm_chunk_message_t *));
+          if (pcmChkQHdl == NULL) return;
+          queueCreatedWithChkInFrames = __scSet.chkInFrames;
+        }
+        audio_set_mute(false);
+        scSet = __scSet;
+      }
+    }
+
+    if (chnk == NULL) {
+      if (pcmChkQHdl != NULL) {
+        ret = xQueueReceive(pcmChkQHdl, &chnk, pdMS_TO_TICKS(2000));
+      } else {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        continue;
+      }
+      if (ret != pdFAIL) {
+        chunkDuration_us = 1000000LL * (int64_t)(chnk->totalSize / ((scSet.bits >> 3) * scSet.ch)) / (int64_t)scSet.sr;
+      }
+    } else {
+      ret = pdPASS;
+    }
+
+    if (ret != pdFAIL) {
+      int64_t chunkStart = (int64_t)chnk->timestamp.sec * 1000000LL + (int64_t)chnk->timestamp.usec;
+
+      if (initialSync == 0) {
+        if (server_now(&serverNow, &diff2Server) >= 0) {
+          age = serverNow - chunkStart - buf_us + clientDacLatency_us;
+        } else {
+          if (chnk != NULL) {
+            free_pcm_chunk(chnk);
+            chnk = NULL;
+          }
+          vTaskDelay(pdMS_TO_TICKS(1));
+          continue;
+        }
+
+        if (age < 0) {
+          MEDIANFILTER_Init(&shortMedianFilter);
+          MEDIANFILTER_Init(&miniMedianFilter);
+
+          tg0_timer1_start(-age);
+          xTaskNotifyWaitIndexed(0, pdFALSE, pdFALSE, &notifiedValue, portMAX_DELAY);
+          my_gptimer_stop(gptimer);
+
+          playback_start_time_us = esp_timer_get_time();
+          samples_written = 0;
+          initialSync = 1;
+
+          audio_set_mute(false);
+          ESP_LOGI(TAG, "USB Audio initial sync complete");
+        } else {
+          if (chnk != NULL) {
+            free_pcm_chunk(chnk);
+            chnk = NULL;
+          }
+          my_gptimer_stop(gptimer);
+          uint32_t c = ceil((float)age / (float)chunkDuration_us);
+          while (c--) {
+            if (xQueueReceive(pcmChkQHdl, &chnk, pdMS_TO_TICKS(1)) == pdPASS) {
+              free_pcm_chunk(chnk);
+              chnk = NULL;
+            } else {
+              break;
+            }
+          }
+          dir = 0;
+          insertedSamplesCounter = 0;
+          audio_set_mute(true);
+          continue;
+        }
+      }
+
+      if (initialSync == 1) {
+        if (size == 0) {
+          fragment = chnk->fragment;
+          p_payload = fragment->payload;
+          size = fragment->size;
+        }
+
+        size_t framesToBytes = scSet.ch * (scSet.bits >> 3);
+        if (framesToBytes == 0) framesToBytes = 4;
+
+        if (p_payload != NULL) {
+          do {
+            uint32_t sampleSizeInBytes = framesToBytes * INSERT_SAMPLES;
+
+            if ((dir_insert_sample > 0) && (size >= sampleSizeInBytes)) {
+              size -= sampleSizeInBytes;
+              dir_insert_sample = 0;
+            }
+
+            write_to_speaker_blocking((const uint8_t *)p_payload, size);
+
+            samples_written += (size / framesToBytes);
+            chunkStart += (1000000LL * (size / framesToBytes) / scSet.sr);
+            p_payload += size;
+            size = 0;
+
+            if (dir_insert_sample < 0 && p_payload >= fragment->payload + sampleSizeInBytes) {
+              write_to_speaker_blocking((const uint8_t *)(p_payload - sampleSizeInBytes), sampleSizeInBytes);
+              samples_written += INSERT_SAMPLES;
+              chunkStart += (1000000LL * INSERT_SAMPLES / scSet.sr);
+              dir_insert_sample = 0;
+            }
+
+            if (fragment->nextFragment != NULL) {
+              fragment = fragment->nextFragment;
+              p_payload = fragment->payload;
+              size = fragment->size;
+            } else {
+              free_pcm_chunk(chnk);
+              chnk = NULL;
+              dir = 0;
+              break;
+            }
+          } while (1);
+
+          outputBufferDacTime_us = 1000000ULL * VIRTUAL_BUF_MAX_LEN * VIRTUAL_BUF_CNT / scSet.sr;
+        } else {
+          uint8_t zeroBuf[64] = {0};
+          while (size > 0) {
+            size_t toWrite = (size > sizeof(zeroBuf)) ? sizeof(zeroBuf) : size;
+            write_to_speaker_blocking(zeroBuf, toWrite);
+            samples_written += (toWrite / framesToBytes);
+            size -= toWrite;
+          }
+          free_pcm_chunk(chnk);
+          chnk = NULL;
+        }
+
+        if (server_now(&serverNow, &diff2Server) >= 0) {
+          int64_t target_play_local_us = chunkStart - diff2Server + buf_us - outputBufferDacTime_us - clientDacLatency_us;
+          int64_t actual_play_local_us = playback_start_time_us + (int64_t)((samples_written * 1000000LL) / (int64_t)scSet.sr);
+          age = actual_play_local_us - target_play_local_us;
+
+          int64_t shortMedian = MEDIANFILTER_Insert(&shortMedianFilter, age);
+          int64_t miniMedian = MEDIANFILTER_Insert(&miniMedianFilter, age);
+          int msgWaiting = uxQueueMessagesWaiting(pcmChkQHdl);
+
+          if ((msgWaiting == 0) ||
+              (MEDIANFILTER_isFull(&shortMedianFilter, 0) &&
+               ((shortMedian > 5000) || (shortMedian < -5000)))) {
+            if (chnk != NULL) {
+              free_pcm_chunk(chnk);
+              chnk = NULL;
+            }
+            ESP_LOGW(TAG, "USB Audio hard resync: age=%lldus", age);
+            my_gptimer_stop(gptimer);
+            audio_set_mute(true);
+            initialSync = 0;
+            insertedSamplesCounter = 0;
+            continue;
+          }
+
+          if (MEDIANFILTER_isFull(&shortMedianFilter, 0)) {
+            if ((shortMedian < -SHORT_OFFSET) && (miniMedian < -MINI_OFFSET) && (age < -MINI_OFFSET)) {
+              dir = -1;
+              dir_insert_sample = -1;
+              insertedSamplesCounter += INSERT_SAMPLES;
+            } else if ((shortMedian > SHORT_OFFSET) && (miniMedian > MINI_OFFSET) && (age > MINI_OFFSET)) {
+              dir = 1;
+              dir_insert_sample = 1;
+              insertedSamplesCounter -= INSERT_SAMPLES;
+            }
+          }
+        } else {
+          if (chnk != NULL) {
+            free_pcm_chunk(chnk);
+            chnk = NULL;
+          }
+          vTaskDelay(pdMS_TO_TICKS(1));
+          continue;
+        }
+      }
+    } else {
+      break;
+    }
+
+    if (ulTaskNotifyTakeIndexed(1, pdTRUE, 0) == pdTRUE) {
+      break;
+    }
+  }
+
+  audio_set_mute(true);
+  xSemaphoreTake(playerStateMux, portMAX_DELAY);
+#if CONFIG_PM_ENABLE
+  esp_pm_lock_release(player_pm_lock_handle);
+#endif
+  destroy_pcm_queue(&pcmChkQHdl);
+  tg0_timer_deinit();
+  playerStarted = false;
+  playerTaskHandle = NULL;
+  xSemaphoreGive(playerStateMux);
+  call_state_cb();
+  vTaskDelete(NULL);
+}
