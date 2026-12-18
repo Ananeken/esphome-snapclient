@@ -1,7 +1,11 @@
 from esphome import pins
 import esphome.codegen as cg
 from esphome.components import speaker
-from esphome.components.esp32 import add_idf_component, add_idf_sdkconfig_option
+from esphome.components.esp32 import (
+    add_idf_component,
+    add_idf_sdkconfig_option,
+    include_builtin_idf_component,
+)
 import esphome.config_validation as cv
 from esphome.const import CONF_ID, CONF_NAME, CONF_PORT, CONF_SPEAKER
 from esphome.core import CORE
@@ -35,6 +39,8 @@ CONFIG_SCHEMA = cv.All(
 
 
 async def to_code(config):
+    # driver/gptimer.h: ESPHome 2026.12 исключает esp_driver_gptimer по умолчанию
+    include_builtin_idf_component("esp_driver_gptimer")
     add_idf_component(name="espressif/cjson", ref="*")
     add_idf_component(name="espressif/esp-dsp", ref=">1.5.0")
     add_idf_component(name="espressif/mdns", ref=">1.2.3")
