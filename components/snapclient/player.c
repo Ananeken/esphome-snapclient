@@ -531,37 +531,23 @@ int32_t allocate_pcm_chunk_memory_caps(pcm_chunk_message_t *pcmChunk,
 }
 
 int32_t allocate_pcm_chunk_memory(pcm_chunk_message_t **pcmChunk, size_t bytes) {
-  int ret = -3;
   *pcmChunk = (pcm_chunk_message_t *)calloc(1, sizeof(pcm_chunk_message_t));
   if (*pcmChunk == NULL) return -2;
 
   (*pcmChunk)->fragment = (pcm_chunk_fragment_t *)calloc(1, sizeof(pcm_chunk_fragment_t));
   if ((*pcmChunk)->fragment == NULL) {
-    free_pcm_chunk(*pcmChunk);
+    free(*pcmChunk);
+    *pcmChunk = NULL;
     return -2;
   }
 
-#if CONFIG_SPIRAM && CONFIG_SPIRAM_BOOT_INIT
-  ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, MALLOC_CAP_8BIT | MALLOC_CAP_SPIRAM);
-#elif CONFIG_SPIRAM
-  ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, 0);
-#else
-  for (int i = 0; i < 50; i++) {
-    ret = allocate_pcm_chunk_memory_caps(*pcmChunk, bytes, MALLOC_CAP_8BIT);
-    if (ret < 0) vTaskDelay(pdMS_TO_TICKS(1));
-    else break;
-  }
-#endif
-
-  if (ret < 0) {
-    (*pcmChunk)->fragment->payload = NULL;
-    (*pcmChunk)->totalSize = bytes;
-    (*pcmChunk)->fragment->nextFragment = NULL;
-    (*pcmChunk)->fragment->size = bytes;
-    ret = 0;
-  }
-  return ret;
+  (*pcmChunk)->fragment->payload = (char *)malloc(bytes);
+  (*pcmChunk)->totalSize = bytes;
+  (*pcmChunk)->fragment->nextFragment = NULL;
+  (*pcmChunk)->fragment->size = bytes;
+  return 0;
 }
+
 
 int32_t insert_pcm_chunk(pcm_chunk_message_t *pcmChunk) {
   if (pcmChunk == NULL) return -1;
