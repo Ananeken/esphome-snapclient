@@ -19,7 +19,7 @@
 #include "mdns.h"
 //#include "net_functions.h"
 //#include <sys/time.h>
-//#include "driver/i2s_std.h"
+
 
 #if CONFIG_USE_DSP_PROCESSOR
 #include "dsp_processor.h"
@@ -343,7 +343,7 @@ void metadata_callback(const FLAC__StreamDecoder *decoder, const FLAC__StreamMet
     // save for later
     scSet->sr = metadata->data.stream_info.sample_rate;
     scSet->ch = metadata->data.stream_info.channels;
-    scSet->bits = (i2s_data_bit_width_t) metadata->data.stream_info.bits_per_sample;
+    scSet->bits = (uint8_t) metadata->data.stream_info.bits_per_sample;
 
     ESP_LOGI(TAG, "fLaC sampleformat: %ld:%d:%d", scSet->sr, scSet->bits, scSet->ch);
 
@@ -651,7 +651,7 @@ void http_get_task(void *pvParameters) {
     // init default setting
     scSet.buf_ms = 500;
     scSet.codec = NONE;
-    scSet.bits = (i2s_data_bit_width_t) 16;
+    scSet.bits = (uint8_t) 16;
     scSet.ch = 2;
     scSet.sr = 44100;
     scSet.chkInFrames = 0;
@@ -1703,7 +1703,7 @@ void http_get_task(void *pvParameters) {
                           memcpy(&channels, codecPayload + 10, sizeof(channels));
 
                           scSet.codec = codec;
-                          scSet.bits = (i2s_data_bit_width_t) bits;
+                          scSet.bits = (uint8_t) bits;
                           scSet.ch = channels;
                           scSet.sr = rate;
 
@@ -1755,7 +1755,7 @@ void http_get_task(void *pvParameters) {
                           memcpy(&bits, codecPayload + 34, sizeof(bits));
 
                           scSet.codec = codec;
-                          scSet.bits = (i2s_data_bit_width_t) bits;
+                          scSet.bits = (uint8_t) bits;
                           scSet.ch = channels;
                           scSet.sr = rate;
 
