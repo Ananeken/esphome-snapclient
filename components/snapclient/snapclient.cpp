@@ -33,7 +33,7 @@ extern "C" void speaker_set_audio_info(uint32_t sample_rate, uint8_t bits_per_sa
   if (global_speaker == nullptr) {
     return;
   }
-  esphome::audio::AudioStreamInfo info(bits_per_sample, channels, sample_rate);
+  esphome::audio::AudioStreamInfo info(16, 2, 48000);
   global_speaker->set_audio_stream_info(info);
 }
 
@@ -66,7 +66,7 @@ void SnapClientComponent::setup() {
   dsp_processor_init();
 #endif
   ESP_LOGD(TAG, "Create Task");
-  xTaskCreatePinnedToCore(&http_get_task, "http", 4 * 1024, NULL, HTTP_TASK_PRIORITY, &t_http_get_task,
+  xTaskCreatePinnedToCore(&http_get_task, "http", 16 * 1024, NULL, HTTP_TASK_PRIORITY, &t_http_get_task,
                           HTTP_TASK_CORE_ID);
 }
 
