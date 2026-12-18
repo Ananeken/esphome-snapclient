@@ -56,6 +56,12 @@ typedef playerSetting_t snapcastSetting_t;
 size_t speaker_play_pcm(const uint8_t *data, size_t len);
 void speaker_set_audio_info(uint32_t sample_rate, uint8_t bits_per_sample, uint8_t channels);
 
+// Софт-громкость/мьют и обратная связь по реальному воспроизведению (реализованы в snapclient.cpp)
+bool snapclient_soft_muted(void);
+int snapclient_soft_volume(void);
+int64_t snapclient_playout_time_us(uint64_t written_frames, uint32_t sr);
+void snapclient_reset_playout(void);
+
 int init_player(void (*set_mute_cb)(bool), void (*cb)(bool));
 int deinit_player(void);
 int start_player(void);

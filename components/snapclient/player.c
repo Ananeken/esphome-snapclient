@@ -72,19 +72,43 @@ static SemaphoreHandle_t playerStateMux = NULL;
 static void (*state_cb)(bool) = NULL;
 static void (*audio_set_mute)(bool mute) = NULL;
 
-static void write_to_speaker_blocking(const uint8_t *data, size_t len) {
-  size_t total_written = 0;
-  int retries = 0;
-  while (total_written < len && retries < 200) {
-    size_t written = speaker_play_pcm(data + total_written, len - total_written);
-    if (written > 0) {
-      total_written += written;
-      retries = 0;
-    } else {
-      vTaskDelay(pdMS_TO_TICKS(1));
-      retries++;
-    }
-  }
+// Оценка задержки тракта от записи до реального воспроизведения (mixer + transfer + USB).
+// Используется только для планирования старта; далее синхронизация идёт по обратной связи.
+static int64_t pipeline_latency_us = 180000;
+
+// Масштабирование PCM in-place (16 бит, знаковый) для софт-громкости/мьюта.
+static void apply_soft_volume(int16_t *samples, size_t count) {
+ if (snapclient_soft_muted()) {
+ memset(samples, 0, count * sizeof(int16_t));
+ return;
+ }
+ int32_t gain = (snapclient_soft_volume() * 32768) / 100;
+ if (gain >= 32768) {
+ return;
+ }
+ if (gain < 0) {
+ gain = 0;
+ }
+ for (size_t i = 0; i < count; i++) {
+ samples[i] = (int16_t)(((int32_t)samples[i] * gain) >> 15);
+ }
+}
+
+// Возвращает число реально принятых байт.
+static size_t write_to_speaker_blocking(const uint8_t *data, size_t len) {
+ size_t total_written = 0;
+ int stalls = 0;
+ while (total_written < len && stalls < 3000) {
+ size_t written = speaker_play_pcm(data + total_written, len - total_written);
+ if (written > 0) {
+ total_written += written;
+ stalls = 0;
+ } else {
+ vTaskDelay(pdMS_TO_TICKS(1));
+ stalls++;
+ }
+ }
+ return total_written;
 }
 
 static int destroy_pcm_queue(QueueHandle_t *queueHandle) {
@@ -662,7 +686,7 @@ static void player_task(void *pvParameters) {
 
       if (initialSync == 0) {
         if (server_now(&serverNow, &diff2Server) >= 0) {
-          age = serverNow - chunkStart - buf_us + clientDacLatency_us;
+ age = serverNow - chunkStart - buf_us + clientDacLatency_us + pipeline_latency_us;
         } else {
           if (chnk != NULL) {
             free_pcm_chunk(chnk);
@@ -682,6 +706,7 @@ static void player_task(void *pvParameters) {
 
           playback_start_time_us = esp_timer_get_time();
           samples_written = 0;
+ snapclient_reset_playout();
           initialSync = 1;
 
           audio_set_mute(false);
@@ -732,17 +757,22 @@ static void player_task(void *pvParameters) {
               dir_insert_sample = 0;
             }
 
-            write_to_speaker_blocking((const uint8_t *)p_payload, size);
+ if (scSet.bits == 16) {
+ apply_soft_volume((int16_t *)p_payload, size / sizeof(int16_t));
+ }
+ size_t written = write_to_speaker_blocking((const uint8_t *)p_payload, size);
+ uint32_t frames_written = written / framesToBytes;
 
-            samples_written += (size / framesToBytes);
-            chunkStart += (1000000LL * (size / framesToBytes) / scSet.sr);
-            p_payload += size;
-            size = 0;
+ samples_written += frames_written;
+ chunkStart += (1000000LL * frames_written / scSet.sr);
+ p_payload += size;
+ size = 0;
 
             if (dir_insert_sample < 0 && p_payload >= fragment->payload + sampleSizeInBytes) {
-              write_to_speaker_blocking((const uint8_t *)(p_payload - sampleSizeInBytes), sampleSizeInBytes);
-              samples_written += INSERT_SAMPLES;
-              chunkStart += (1000000LL * INSERT_SAMPLES / scSet.sr);
+ size_t ins_written =
+ write_to_speaker_blocking((const uint8_t *)(p_payload - sampleSizeInBytes), sampleSizeInBytes);
+ samples_written += ins_written / framesToBytes;
+ chunkStart += (1000000LL * (ins_written / framesToBytes) / scSet.sr);
               dir_insert_sample = 0;
             }
 
@@ -763,8 +793,8 @@ static void player_task(void *pvParameters) {
           uint8_t zeroBuf[64] = {0};
           while (size > 0) {
             size_t toWrite = (size > sizeof(zeroBuf)) ? sizeof(zeroBuf) : size;
-            write_to_speaker_blocking(zeroBuf, toWrite);
-            samples_written += (toWrite / framesToBytes);
+ size_t z_written = write_to_speaker_blocking(zeroBuf, toWrite);
+ samples_written += (z_written / framesToBytes);
             size -= toWrite;
           }
           free_pcm_chunk(chnk);
@@ -772,24 +802,32 @@ static void player_task(void *pvParameters) {
         }
 
         if (server_now(&serverNow, &diff2Server) >= 0) {
-          // Учитываем реальную задержку буфера USB Audio + Resampler (~40-50 мс)
-          int64_t usbBufferLatency_us = 45000LL;
-          int64_t target_play_local_us = chunkStart - diff2Server + buf_us - usbBufferLatency_us - clientDacLatency_us;
-          int64_t actual_play_local_us = playback_start_time_us + (int64_t)((samples_written * 1000000LL) / (int64_t)scSet.sr);
+ int64_t target_play_local_us = chunkStart - diff2Server + buf_us - clientDacLatency_us;
+ int64_t actual_play_local_us = snapclient_playout_time_us(samples_written, scSet.sr);
+ if (actual_play_local_us == 0) {
+ // Ещё нет отчёта о реальном воспроизведении — временно считаем по времени записи.
+ actual_play_local_us = playback_start_time_us + (int64_t)((samples_written * 1000000LL) / (int64_t)scSet.sr);
+ }
           age = actual_play_local_us - target_play_local_us;
 
           int64_t shortMedian = MEDIANFILTER_Insert(&shortMedianFilter, age);
           int64_t miniMedian = MEDIANFILTER_Insert(&miniMedianFilter, age);
 
-          // Убираем проверку msgWaiting == 0 (буфер ресемплера сам сглаживает опустошение)
-          // и расширяем порог жесткого ресинка до 50 мс (50000 мкс)
           if (MEDIANFILTER_isFull(&shortMedianFilter, 0) &&
               ((shortMedian > 50000) || (shortMedian < -50000))) {
+ // Подстроить оценку задержки тракта, чтобы следующий старт был точнее.
+ pipeline_latency_us += shortMedian;
+ if (pipeline_latency_us < 0) {
+ pipeline_latency_us = 0;
+ }
+ if (pipeline_latency_us > 500000) {
+ pipeline_latency_us = 500000;
+ }
+ ESP_LOGW(TAG, "USB Audio hard resync: age=%lldus, pipeline_latency=%lldus", age, pipeline_latency_us);
             if (chnk != NULL) {
               free_pcm_chunk(chnk);
               chnk = NULL;
             }
-            ESP_LOGW(TAG, "USB Audio hard resync: age=%lldus", age);
             my_gptimer_stop(gptimer);
             initialSync = 0;
             insertedSamplesCounter = 0;
