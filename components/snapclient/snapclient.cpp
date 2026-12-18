@@ -83,24 +83,27 @@ void SnapClientComponent::loop() {
       }
       if (this->speaker_ != nullptr) {
         if (dac_data.mute) {
-          this->speaker_->set_volume(0.0f);
+          this->speaker_->stop();
         } else {
+          esphome::audio::AudioStreamInfo info(16, 2, 48000);
+          this->speaker_->set_audio_stream_info(info);
           this->speaker_->start();
           this->speaker_->set_volume(this->volume_);
         }
       }
       this->mute_state_ = dac_data.mute;
-      ESP_LOGD(TAG, "%s", dac_data.mute ? "Mute" : "Unmute");
+      ESP_LOGD(TAG, "%s", dac_data.mute ? "Mute (speaker stopped)" : "Unmute (speaker started)");
     }
     if (dac_data.volume != dac_data_old.volume) {
       this->volume_ = (float) dac_data.volume / 100.0f;
-      if (this->speaker_ != nullptr) {
+      if (this->speaker_ != nullptr && !dac_data.mute) {
         this->speaker_->set_volume(this->volume_);
       }
     }
     dac_data_old = dac_data;
   }
 }
+
 
 }  // namespace snapclient
 }  // namespace esphome
