@@ -22,11 +22,11 @@ namespace snapclient {
 // Глобальная функция-мост для передачи PCM из player.c в ESPHome Speaker
 static speaker::Speaker *global_speaker = nullptr;
 
-extern "C" size_t speaker_play_pcm(const uint8_t *data, size_t len) {
+extern "C" size_t speaker_play_pcm(const uint8_t *data, size_t len, TickType_t ticks_to_wait) {
   if (global_speaker == nullptr) {
     return 0;
   }
-  return global_speaker->play(data, len);
+  return global_speaker->play(data, len, ticks_to_wait);
 }
 
 extern "C" void speaker_set_audio_info(uint32_t sample_rate, uint8_t bits_per_sample, uint8_t channels) {
