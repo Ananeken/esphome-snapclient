@@ -77,8 +77,7 @@ async def to_code(config):
             path="components/ui_http_server",
         )
     
-    add_idf_sdkconfig_option("CONFIG_SNAPCLIENT_USE_SOFT_VOL", True)
-
+    
     if CONF_NAME not in config:
         config[CONF_NAME] = CORE.name or ""
     if config[CONF_HOSTNAME] == 0:
