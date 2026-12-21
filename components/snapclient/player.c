@@ -72,19 +72,23 @@ static SemaphoreHandle_t playerStateMux = NULL;
 static void (*state_cb)(bool) = NULL;
 static void (*audio_set_mute)(bool mute) = NULL;
 
-static void write_to_speaker_blocking(const uint8_t *data, size_t len) {
+static size_t write_to_speaker_blocking(const uint8_t *data, size_t len) {
   size_t total_written = 0;
-  int retries = 0;
-  while (total_written < len && retries < 200) {
-    size_t written = speaker_play_pcm(data + total_written, len - total_written);
+  int stalls = 0;
+  while (total_written < len && stalls < 500) {
+    size_t written = speaker_play_pcm(data + total_written, len - total_written, pdMS_TO_TICKS(10));
     if (written > 0) {
       total_written += written;
-      retries = 0;
+      stalls = 0;
     } else {
-      vTaskDelay(pdMS_TO_TICKS(1));
-      retries++;
+      vTaskDelay(pdMS_TO_TICKS(2));
+      stalls++;
     }
   }
+  if (total_written < len) {
+    ESP_LOGW(TAG, "USB Audio: dropped %u of %u bytes", (unsigned) (len - total_written), (unsigned) len);
+  }
+  return total_written;
 }
 
 static int destroy_pcm_queue(QueueHandle_t *queueHandle) {
