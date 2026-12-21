@@ -555,21 +555,34 @@ int32_t allocate_pcm_chunk_memory_caps(pcm_chunk_message_t *pcmChunk,
 }
 
 int32_t allocate_pcm_chunk_memory(pcm_chunk_message_t **pcmChunk, size_t bytes) {
-  *pcmChunk = (pcm_chunk_message_t *)calloc(1, sizeof(pcm_chunk_message_t));
-  if (*pcmChunk == NULL) return -2;
+  *pcmChunk = (pcm_chunk_message_t *) calloc(1, sizeof(pcm_chunk_message_t));
+  if (*pcmChunk == NULL) {
+    return -2;
+  }
 
-  (*pcmChunk)->fragment = (pcm_chunk_fragment_t *)calloc(1, sizeof(pcm_chunk_fragment_t));
+  (*pcmChunk)->fragment = (pcm_chunk_fragment_t *) calloc(1, sizeof(pcm_chunk_fragment_t));
   if ((*pcmChunk)->fragment == NULL) {
     free(*pcmChunk);
     *pcmChunk = NULL;
     return -2;
   }
 
-  (*pcmChunk)->fragment->payload = 
+  (*pcmChunk)->fragment->payload =
       (char *) heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-  if ((*pcmChunk)->fragment->payload == nullptr) {
-    (*pcmChunk)->fragment->payload = (char *) malloc(bytes);   // fallback
+  if ((*pcmChunk)->fragment->payload == NULL) {
+    (*pcmChunk)->fragment->payload = (char *) malloc(bytes);  // fallback на internal
   }
+  if ((*pcmChunk)->fragment->payload == NULL) {
+    free((*pcmChunk)->fragment);
+    free(*pcmChunk);
+    *pcmChunk = NULL;
+    return -2;
+  }
+
+  (*pcmChunk)->totalSize = bytes;
+  (*pcmChunk)->fragment->nextFragment = NULL;
+  (*pcmChunk)->fragment->size = bytes;
+  return 0;
 }
 
 
