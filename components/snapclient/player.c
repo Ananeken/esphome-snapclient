@@ -565,11 +565,11 @@ int32_t allocate_pcm_chunk_memory(pcm_chunk_message_t **pcmChunk, size_t bytes) 
     return -2;
   }
 
-  (*pcmChunk)->fragment->payload = (char *)malloc(bytes);
-  (*pcmChunk)->totalSize = bytes;
-  (*pcmChunk)->fragment->nextFragment = NULL;
-  (*pcmChunk)->fragment->size = bytes;
-  return 0;
+  (*pcmChunk)->fragment->payload = 
+      (char *) heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if ((*pcmChunk)->fragment->payload == nullptr) {
+    (*pcmChunk)->fragment->payload = (char *) malloc(bytes);   // fallback
+  }
 }
 
 
