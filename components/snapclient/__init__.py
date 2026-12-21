@@ -76,8 +76,8 @@ async def to_code(config):
             repo="https://github.com/CarlosDerSeher/snapclient.git",
             path="components/ui_http_server",
         )
-    add_idf_sdkconfig_option("CONFIG_USE_DSP_PROCESSOR", True)
-    add_idf_sdkconfig_option("CONFIG_SNAPCLIENT_DSP_FLOW_STEREO", True)
+    // add_idf_sdkconfig_option("CONFIG_USE_DSP_PROCESSOR", True)
+    // add_idf_sdkconfig_option("CONFIG_SNAPCLIENT_DSP_FLOW_STEREO", True)
     add_idf_sdkconfig_option("CONFIG_SNAPCLIENT_USE_SOFT_VOL", True)
 
     if CONF_NAME not in config:
